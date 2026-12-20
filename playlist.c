@@ -42,7 +42,7 @@ insert_playlist(const char *path, const char *name)
 	struct song_metadata plist;
 	struct stat file;
 	int items = 0, matches, ret;
-	char *objname;
+	char *objname, *title;
 	char type[4];
 
 	if (stat(path, &file) != 0)
@@ -66,14 +66,24 @@ insert_playlist(const char *path, const char *name)
 		return -1;
 	}
 
-	objname = strdup(name);
-	strip_ext(objname);
+	/* Extended M3U: "#PLAYLIST:<title>" overrides the file name as the title.
+	 * The title must be escaped like the (already escaped) file name. */
+	title = (strcasecmp(type, "m3u") == 0) ? plist_get_title(path) : NULL;
+	if (title)
+	{
+		objname = escape_tag(title, 1);
+		free(title);
+	}
+	else
+	{
+		objname = strdup(name);
+		strip_ext(objname);
+	}
 	matches = sql_get_int_field(db, "SELECT count(*) from PLAYLISTS where NAME = '%q'", objname);
 	if (matches > 0)
 	{
 		char *newname;
 		xasprintf(&newname, "%s(%d)", objname, matches);
-		strip_ext(newname);
 		free(objname);
 		objname = newname;
 	}

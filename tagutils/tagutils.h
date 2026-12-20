@@ -118,6 +118,7 @@ extern int readtags(char *path, struct song_metadata *psong, struct stat *stat, 
 extern void freetags(struct song_metadata *psong);
 
 extern int start_plist(const char *path, struct song_metadata *psong, struct stat *stat, char *lang, char *type);
+extern char *plist_get_title(const char *path);
 extern int next_plist_track(struct song_metadata *psong, struct stat *stat, char *lang, char *type);
 
 #endif

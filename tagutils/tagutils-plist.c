@@ -163,6 +163,48 @@ next_line:
 	return 1;
 }
 
+/* Return the title given by an extended M3U "#PLAYLIST:<title>" line, or NULL.
+ * Uses its own FILE handle, so it can't disturb a parse in progress. */
+char *
+plist_get_title(const char *path)
+{
+	char buf[MAX_BUF], *p, *end, *title = NULL;
+	FILE *f;
+	int first = 1;
+
+	if(!(f = fopen(path, "rb")))
+		return NULL;
+
+	while(fgets(buf, MAX_BUF, f))
+	{
+		p = buf;
+		if(first && (unsigned char)p[0] == 0xef && (unsigned char)p[1] == 0xbb && (unsigned char)p[2] == 0xbf)
+			p += 3;
+		first = 0;
+
+		while(isspace((unsigned char)*p)) p++;
+		if(!*p)
+			continue;
+		if(*p != '#')
+			break; /* first track line: the header is over */
+
+		if(strncasecmp(p, "#PLAYLIST:", 10) != 0)
+			continue;
+
+		p += 10;
+		while(isspace((unsigned char)*p)) p++;
+		end = p + strlen(p);
+		while(end > p && isspace((unsigned char)end[-1]))
+			*--end = '\0';
+		if(*p)
+			title = strdup(p);
+		break;
+	}
+
+	fclose(f);
+	return title;
+}
+
 int
 next_plist_track(struct song_metadata *psong, struct stat *stat, char *lang, char *type)
 {
