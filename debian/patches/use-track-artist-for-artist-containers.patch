@@ -1,0 +1,142 @@
+Description: Use track artist (TPE1) for upnp:artist and artist containers
+ Audio tracks previously exposed the album artist (TPE2, when present) as
+ upnp:artist and used it to build the artist and genre/artist containers.
+ .
+ Use the track artist (DETAILS.CREATOR, from TPE1) instead:
+  * scanner.c: group artist and genre/artist containers by track artist;
+    album containers keep using the album artist. Also restore the artist
+    match in insert_container() that 07-fix-multi-artist-album-handling.patch
+    removes, so albums with the same name but different artists get separate
+    containers again (as in upstream 1.3.0).
+  * upnpsoap.c: emit the track artist as upnp:artist for audio items, and map
+    the upnp:artist search property to the same value; enlarge the search
+    criteria buffer for the longer expansion.
+Author: Marco Giunta <giun7a@gmail.com>
+Forwarded: no
+Last-Update: 2026-12-20
+
+--- minidlna-1.3.0+dfsg.orig/scanner.c
++++ minidlna-1.3.0+dfsg/scanner.c
+@@ -98,8 +98,9 @@ insert_container(const char *item, const
+ 					"left join DETAILS d on (o.DETAIL_ID = d.ID)"
+ 					" where o.PARENT_ID = '%s'"
+ 					" and o.NAME like '%q'"
++					" and d.ARTIST %s %Q"
+ 					" and o.CLASS = 'container.%s' limit 1",
+-					rootParent, item, class);
++					rootParent, item, artist?"like":"is", artist, class);
+ 	if( result )
+ 	{
+ 		base = strrchr(result, '$');
+@@ -225,7 +226,7 @@ insert_containers(const char *name, cons
+ 	}
+ 	else if( strstr(class, "audioItem") )
+ 	{
+-		snprintf(sql, sizeof(sql), "SELECT ALBUM, ARTIST, GENRE, ALBUM_ART from DETAILS where ID = %lld", (long long)detailID);
++		snprintf(sql, sizeof(sql), "SELECT ALBUM, ARTIST, GENRE, ALBUM_ART, CREATOR from DETAILS where ID = %lld", (long long)detailID);
+ 		ret = sql_get_table(db, sql, &result, &row, &cols);
+ 		if( ret != SQLITE_OK )
+ 			return;
+@@ -234,8 +235,11 @@ insert_containers(const char *name, cons
+ 			sqlite3_free_table(result);
+ 			return;
+ 		}
+-		char *album = result[4], *artist = result[5], *genre = result[6];
+-		char *album_art = result[7];
++		char *album = result[5], *artist = result[6], *genre = result[7];
++		char *album_art = result[8];
++		/* Artist/genre-artist containers group by the track artist (TPE1), while
++		 * album containers keep using the album artist (TPE2 if present). */
++		char *track_artist = result[9] ? result[9] : artist;
+ 		static struct virtual_item last_album;
+ 		static struct virtual_item last_artist;
+ 		static struct virtual_item last_artistAlbum;
+@@ -266,16 +270,16 @@ insert_containers(const char *name, cons
+ 			             " ('%s$%llX', '%s', '%s', '%s', %lld, %Q)",
+ 			             last_album.parentID, last_album.objectID, last_album.parentID, refID, class, (long long)detailID, name);
+ 		}
+-		if( artist )
++		if( track_artist )
+ 		{
+-			if( !valid_cache || strcmp(artist, last_artist.name) != 0 )
++			if( !valid_cache || strcmp(track_artist, last_artist.name) != 0 )
+ 			{
+-				insert_container(artist, MUSIC_ARTIST_ID, NULL, "person.musicArtist", NULL, genre, NULL, &objectID, &parentID);
++				insert_container(track_artist, MUSIC_ARTIST_ID, NULL, "person.musicArtist", NULL, genre, NULL, &objectID, &parentID);
+ 				sprintf(last_artist.parentID, MUSIC_ARTIST_ID"$%llX", (long long)parentID);
+-				strncpyt(last_artist.name, artist, sizeof(last_artist.name));
++				strncpyt(last_artist.name, track_artist, sizeof(last_artist.name));
+ 				last_artistAlbum.name[0] = '\0';
+ 				/* Add this file to the "- All Albums -" container as well */
+-				insert_container(_("- All Albums -"), last_artist.parentID, NULL, "album", artist, genre, NULL, &objectID, &parentID);
++				insert_container(_("- All Albums -"), last_artist.parentID, NULL, "album", track_artist, genre, NULL, &objectID, &parentID);
+ 				sprintf(last_artistAlbumAll.parentID, "%.63s$%llX", last_artist.parentID, (long long)parentID);
+ 				last_artistAlbumAll.objectID = objectID;
+ 			}
+@@ -324,17 +328,17 @@ insert_containers(const char *name, cons
+ 			{
+ 				last_genreArtistAll.objectID++;
+ 			}
+-			if( valid_cache && strcmp(artist?artist:_("Unknown Artist"), last_genreArtist.name) == 0 )
++			if( valid_cache && strcmp(track_artist?track_artist:_("Unknown Artist"), last_genreArtist.name) == 0 )
+ 			{
+ 				last_genreArtist.objectID++;
+ 			}
+ 			else
+ 			{
+-				insert_container(artist?artist:_("Unknown Artist"), last_genre.parentID, artist?last_artist.parentID:NULL,
++				insert_container(track_artist?track_artist:_("Unknown Artist"), last_genre.parentID, track_artist?last_artist.parentID:NULL,
+ 				                 "person.musicArtist", NULL, genre, NULL, &objectID, &parentID);
+ 				sprintf(last_genreArtist.parentID, "%.63s$%llX", last_genre.parentID, (long long)parentID);
+ 				last_genreArtist.objectID = objectID;
+-				strncpyt(last_genreArtist.name, artist ? artist : _("Unknown Artist"), sizeof(last_genreArtist.name));
++				strncpyt(last_genreArtist.name, track_artist ? track_artist : _("Unknown Artist"), sizeof(last_genreArtist.name));
+ 				//DEBUG DPRINTF(E_DEBUG, L_SCANNER, "Creating cached genre/artist item: %s/%s/%X\n", last_genreArtist.name, last_genreArtist.parentID, last_genreArtist.objectID);
+ 			}
+ 			sql_exec(db, "INSERT into OBJECTS"
+--- minidlna-1.3.0+dfsg.orig/upnpsoap.c
++++ minidlna-1.3.0+dfsg/upnpsoap.c
+@@ -843,6 +843,7 @@ callback(void *args, int argc, char **ar
+ 	     *tn = argv[18], *creator = argv[19], *dlna_pn = argv[20], *mime = argv[21], *album_art = argv[22], *rotate = argv[23], *disc = argv[24];
+ 	char dlna_buf[128];
+ 	const char *ext;
++	char *track_artist;
+ 	struct string_s *str = passed_args->str;
+ 	int ret = 0;
+ 
+@@ -1049,9 +1050,12 @@ callback(void *args, int argc, char **ar
+ 			if( (*mime == 'v') && (passed_args->filter & FILTER_UPNP_ACTOR) ) {
+ 				ret = strcatf(str, "&lt;upnp:actor&gt;%s&lt;/upnp:actor&gt;", artist);
+ 			}
+-			if( passed_args->filter & FILTER_UPNP_ARTIST ) {
+-				ret = strcatf(str, "&lt;upnp:artist&gt;%s&lt;/upnp:artist&gt;", artist);
+-			}
++		}
++		/* Audio tracks: upnp:artist is the track artist (TPE1), same as dc:creator.
++		 * The album artist (TPE2) is only exposed by the album container. */
++		track_artist = (*mime == 'a' && creator) ? creator : artist;
++		if( track_artist && (passed_args->filter & FILTER_UPNP_ARTIST) ) {
++			ret = strcatf(str, "&lt;upnp:artist&gt;%s&lt;/upnp:artist&gt;", track_artist);
+ 		}
+ 		if( album && (passed_args->filter & FILTER_UPNP_ALBUM) ) {
+ 			ret = strcatf(str, "&lt;upnp:album&gt;%s&lt;/upnp:album&gt;", album);
+@@ -1544,7 +1548,8 @@ parse_search_criteria(const char *str, c
+ 	if (!str)
+ 		return strdup("1 = 1");
+ 
+-	len = strlen(str) + 32;
++	/* The upnp:artist expansion (CASE expression) is ~7x longer than the token */
++	len = strlen(str) * 8 + 64;
+ 	criteria.data = malloc(len);
+ 	criteria.size = len;
+ 	criteria.off = 0;
+@@ -1773,7 +1778,8 @@ parse_search_criteria(const char *str, c
+ 				}
+ 				else if (strncmp(s, "upnp:artist", 11) == 0)
+ 				{
+-					strcatf(&criteria, "d.ARTIST");
++					/* Audio tracks expose CREATOR (track artist) as upnp:artist */
++					strcatf(&criteria, "(CASE WHEN d.MIME LIKE 'audio/%%' THEN d.CREATOR ELSE d.ARTIST END)");
+ 					s += 11;
+ 					continue;
+ 				}
