@@ -843,6 +843,7 @@ callback(void *args, int argc, char **argv, char **azColName)
 	     *tn = argv[18], *creator = argv[19], *dlna_pn = argv[20], *mime = argv[21], *album_art = argv[22], *rotate = argv[23], *disc = argv[24];
 	char dlna_buf[128];
 	const char *ext;
+	char *track_artist;
 	struct string_s *str = passed_args->str;
 	int ret = 0;
 
@@ -1049,9 +1050,12 @@ callback(void *args, int argc, char **argv, char **azColName)
 			if( (*mime == 'v') && (passed_args->filter & FILTER_UPNP_ACTOR) ) {
 				ret = strcatf(str, "&lt;upnp:actor&gt;%s&lt;/upnp:actor&gt;", artist);
 			}
-			if( passed_args->filter & FILTER_UPNP_ARTIST ) {
-				ret = strcatf(str, "&lt;upnp:artist&gt;%s&lt;/upnp:artist&gt;", artist);
-			}
+		}
+		/* Audio tracks: upnp:artist is the track artist (TPE1), same as dc:creator.
+		 * The album artist (TPE2) is only exposed by the album container. */
+		track_artist = (*mime == 'a' && creator) ? creator : artist;
+		if( track_artist && (passed_args->filter & FILTER_UPNP_ARTIST) ) {
+			ret = strcatf(str, "&lt;upnp:artist&gt;%s&lt;/upnp:artist&gt;", track_artist);
 		}
 		if( album && (passed_args->filter & FILTER_UPNP_ALBUM) ) {
 			ret = strcatf(str, "&lt;upnp:album&gt;%s&lt;/upnp:album&gt;", album);
@@ -1544,7 +1548,8 @@ parse_search_criteria(const char *str, char *sep)
 	if (!str)
 		return strdup("1 = 1");
 
-	len = strlen(str) + 32;
+	/* The upnp:artist expansion (CASE expression) is ~7x longer than the token */
+	len = strlen(str) * 8 + 64;
 	criteria.data = malloc(len);
 	criteria.size = len;
 	criteria.off = 0;
@@ -1773,7 +1778,8 @@ parse_search_criteria(const char *str, char *sep)
 				}
 				else if (strncmp(s, "upnp:artist", 11) == 0)
 				{
-					strcatf(&criteria, "d.ARTIST");
+					/* Audio tracks expose CREATOR (track artist) as upnp:artist */
+					strcatf(&criteria, "(CASE WHEN d.MIME LIKE 'audio/%%' THEN d.CREATOR ELSE d.ARTIST END)");
 					s += 11;
 					continue;
 				}
